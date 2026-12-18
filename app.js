@@ -298,7 +298,10 @@ const elements = {
   titleRefresh: document.querySelector("#titleRefreshButton"),
   titleLogo: document.querySelector("#titleLogoImage"),
   topCollapse: document.querySelector("#topCollapseButton"),
-  settingsAnchors: document.querySelectorAll(".settings-anchor-nav button"),
+  settingsNav: document.querySelector(".settings-nav"),
+  settingsPageButtons: document.querySelectorAll(".settings-nav button[aria-controls]"),
+  settingsPagePicker: document.querySelector("#settingsPagePicker"),
+  settingsPages: document.querySelectorAll(".settings-content > .settings-page"),
   tabs: document.querySelectorAll(".tab-button"),
   openHelp: document.querySelector("#openHelpButton"),
   helpModal: document.querySelector("#helpModal"),
@@ -311,13 +314,6 @@ const elements = {
     summary: document.querySelector("#summaryPanel"),
     memo: document.querySelector("#memoPanel"),
     md: document.querySelector("#mdPanel"),
-    maps: document.querySelector("#mapsPanel"),
-    items: document.querySelector("#itemsPanel"),
-    links: document.querySelector("#linksPanel"),
-    characters: document.querySelector("#charactersPanel"),
-    mdTagLink: document.querySelector("#mdTagLinkPanel"),
-    mdItemLink: document.querySelector("#mdItemLinkPanel"),
-    mdMaster: document.querySelector("#mdMasterPanel"),
     settings: document.querySelector("#settingsPanel"),
   },
   entryWorkspace: document.querySelector("#entryWorkspace"),
@@ -429,10 +425,15 @@ const elements = {
   summaryTagSuggestions: document.querySelector("#summaryTagSuggestions"),
   summaryFilterClear: document.querySelector("#summaryFilterClearButton"),
   summaryFilterStatus: document.querySelector("#summaryFilterStatus"),
+  calendarSummaryTitle: document.querySelector("#calendarSummaryTitle"),
+  calendarSummaryIncome: document.querySelector("#calendarSummaryIncome"),
+  calendarSummaryExpense: document.querySelector("#calendarSummaryExpense"),
+  calendarSummaryNet: document.querySelector("#calendarSummaryNet"),
   summaryViewButtons: document.querySelectorAll("[data-summary-view]"),
   mdTrendMetricToggle: document.querySelector("#mdTrendMetricToggle"),
   mdTrendMetricButtons: document.querySelectorAll("[data-md-trend-metric]"),
   trendChartTitle: document.querySelector("#trendChartTitle"),
+  mdTrendSelectionNote: document.querySelector("#mdTrendSelectionNote"),
   trendPeriodCount: document.querySelector("#trendPeriodCountInput"),
   trendPeriodCountUnit: document.querySelector("#trendPeriodCountUnit"),
   yearChart: document.querySelector("#yearChart"),
@@ -528,6 +529,7 @@ const elements = {
   mdEntryPartySize: document.querySelector("#mdEntryPartySizeInput"),
   mdEntryLines: document.querySelector("#mdEntryLines"),
   mdEntryLineTemplate: document.querySelector("#mdEntryLineTemplate"),
+  mdEntryItemMasterStatus: document.querySelector("#mdEntryItemMasterStatus"),
   addMdEntryLine: document.querySelector("#addMdEntryLineButton"),
   mdEntryTotalAmount: document.querySelector("#mdEntryTotalAmount"),
   mdEntryHourlyAmount: document.querySelector("#mdEntryHourlyAmount"),
@@ -660,8 +662,7 @@ function init() {
   updateTopCollapseState();
   updateStickyTopHeight();
   updateMdTabVisibility();
-  setupSettingsInterfaceGroups();
-  setupSettingsPanelCollapse();
+  setupSettingsNavigation();
   bindEvents();
   refreshConfigurationViews();
   updateEntryMode();
@@ -708,15 +709,7 @@ function bindEvents() {
     updateAmount();
   });
 
-  elements.settingsAnchors.forEach((button) => {
-    button.addEventListener("click", () => scrollToSettingsBlock(button.dataset.settingsTarget));
-  });
-
-  window.addEventListener("resize", () => {
-    updateStickyTopHeight();
-    updateMdFullscreenSize();
-  });
-  window.visualViewport?.addEventListener("resize", updateMdFullscreenSize);
+  window.addEventListener("resize", updateStickyTopHeight);
 
   elements.addCharacter.addEventListener("click", addCharacter);
   elements.characterName.addEventListener("keydown", submitCharacterOnEnter);
@@ -916,13 +909,13 @@ function bindEvents() {
   });
 
   document.addEventListener("focusin", (event) => {
-    if (isItemHistoryInput(event.target)) {
+    if (isItemHistoryInput(event.target) && !isComposingInputEvent(event)) {
       updateItemHistoryInputList(event.target);
     }
   });
 
   document.addEventListener("input", (event) => {
-    if (isItemHistoryInput(event.target)) {
+    if (event.target === document.activeElement && isItemHistoryInput(event.target) && !isComposingInputEvent(event)) {
       updateItemHistoryInputList(event.target);
     }
   });
@@ -1022,6 +1015,7 @@ function bindEvents() {
   });
 
   elements.form.addEventListener("input", (event) => {
+    if (isItemHistoryInput(event.target) && isComposingInputEvent(event)) return;
     if (isMoneyInput(event.target) && !isComposingInputEvent(event)) formatMoneyInput(event.target);
     if (["quantityInput", "settlementPeopleCountInput"].includes(event.target.id) && !isComposingInputEvent(event)) formatQuantityInput(event.target);
     if (["quantityInput", "unitPriceInput", "entryItemInput", "entryItemSelect", "expenseNameSelect"].includes(event.target.id)) {
@@ -1089,17 +1083,10 @@ function bindEvents() {
   });
 
   elements.addItem.addEventListener("click", () => {
-    const name = elements.itemName.value.trim();
-    if (!name || state.items.some((item) => item.name === name)) return;
-    state.items.push({
-      name,
-      amount: parseAmount(elements.itemAmount.value),
-      officialId: normalizeOfficialItemId(elements.itemOfficialId.value),
-    });
+    if (!registerItemMaster(elements.itemName.value, parseAmount(elements.itemAmount.value), elements.itemOfficialId.value)) return;
     elements.itemName.value = "";
     elements.itemAmount.value = "";
     elements.itemOfficialId.value = "";
-    saveItems();
     refreshConfigurationViews();
   });
 
@@ -1145,13 +1132,12 @@ function bindEvents() {
   elements.periodList.addEventListener("click", (event) => {
     const button = event.target.closest(".period-row");
     if (!button) return;
-    event.preventDefault();
-    const scrollX = window.scrollX;
-    const scrollY = window.scrollY;
-    state.selectedSummaryKey = button.dataset.periodKey;
-    renderPeriodList();
-    window.scrollTo(scrollX, scrollY);
-    requestAnimationFrame(() => window.scrollTo(scrollX, scrollY));
+    const oldTop = button.getBoundingClientRect().top;
+    const wasOpen = button.getAttribute("aria-expanded") === "true";
+    state.selectedSummaryKey = wasOpen ? null : button.dataset.periodKey;
+    updatePeriodDisclosure(wasOpen ? null : button);
+    const shift = button.getBoundingClientRect().top - oldTop;
+    if (shift) window.scrollBy({ top: shift, behavior: "instant" });
   });
 
   elements.summaryFilterToggle.addEventListener("click", () => {
@@ -1225,7 +1211,9 @@ function bindEvents() {
     render();
   });
 
-  elements.itemSearch.addEventListener("input", renderItemSearchResults);
+  elements.itemSearch.addEventListener("input", (event) => {
+    if (!isComposingInputEvent(event)) renderItemSearchResults();
+  });
   elements.typeSearch.addEventListener("change", renderItemSearchResults);
   elements.searchStartDate.addEventListener("change", renderItemSearchResults);
   elements.searchEndDate.addEventListener("change", renderItemSearchResults);
@@ -1374,21 +1362,22 @@ function bindEvents() {
       updateMdEntryLineAccent(event.target.closest(".md-entry-line"));
       updateMdEntryTotals();
     }
-    if (event.target.classList.contains("md-entry-line-item")) {
+    if (event.target.classList.contains("md-entry-line-item") && !isComposingInputEvent(event)) {
       fillMdEntryLinePriceFromItem(event.target.closest(".md-entry-line"));
     }
   });
   elements.mdEntryForm.addEventListener("input", (event) => {
-    if (event.target.id === "mdEntryDurationInput" && !isComposingInputEvent(event)) {
+    if (isComposingInputEvent(event)) return;
+    if (event.target.id === "mdEntryDurationInput") {
       formatQuantityInput(event.target);
       updateMdEntryTotals();
     }
-    if (event.target.id === "mdEntryPartySizeInput" && !isComposingInputEvent(event)) {
+    if (event.target.id === "mdEntryPartySizeInput") {
       formatQuantityInput(event.target);
       refreshMdEntryLineAmounts();
     }
-    if (event.target.classList.contains("md-entry-line-quantity") && !isComposingInputEvent(event)) formatQuantityInput(event.target);
-    if (event.target.classList.contains("md-entry-line-item") && !isComposingInputEvent(event)) {
+    if (event.target.classList.contains("md-entry-line-quantity")) formatQuantityInput(event.target);
+    if (event.target.classList.contains("md-entry-line-item")) {
       fillMdEntryLinePriceFromItem(event.target.closest(".md-entry-line"));
     }
     if (event.target.classList.contains("md-entry-line-price") || event.target.classList.contains("md-entry-line-quantity")) {
@@ -1397,6 +1386,12 @@ function bindEvents() {
     if (event.target.closest(".md-entry-line")) updateMdEntryTotals();
   });
   elements.mdEntryForm.addEventListener("click", (event) => {
+    const addItemButton = event.target.closest(".md-entry-line-add-item");
+    if (addItemButton) {
+      registerMdEntryLineItem(addItemButton.closest(".md-entry-line"));
+      return;
+    }
+
     const calcButton = event.target.closest(".md-entry-line-calc-button");
     if (calcButton) {
       event.preventDefault();
@@ -1454,6 +1449,7 @@ function bindEvents() {
   });
 
   elements.editForm.addEventListener("input", (event) => {
+    if (isItemHistoryInput(event.target) && isComposingInputEvent(event)) return;
     if (isMoneyInput(event.target) && !isComposingInputEvent(event)) formatMoneyInput(event.target);
     if (event.target.id === "editQuantityInput" && !isComposingInputEvent(event)) formatQuantityInput(event.target);
     if (["editQuantityInput", "editExpenseUnitPriceInput", "editIncomeUnitPriceInput", "editItemInput", "editItemSelect", "editExpenseNameSelect"].includes(event.target.id)) {
@@ -1693,52 +1689,29 @@ function setupMoneyUnitShortcuts() {
   );
 }
 
-function setupSettingsInterfaceGroups() {
-  const settingsContent = document.querySelector(".settings-content");
-  if (!settingsContent || document.querySelector("#settingsGroupManagement")) return;
-
-  const groupMasterPanel = settingsContent.querySelector(":scope > .settings-panel");
-  const groupDetails = createSettingsInterfaceGroup("settingsGroupManagement", "グループ管理");
-  const mdDetails = createSettingsInterfaceGroup("settingsMdManagement", "MD管理");
-
-  if (groupMasterPanel) {
-    settingsContent.insertBefore(elements.panels.items, groupMasterPanel);
-    settingsContent.insertBefore(groupDetails, groupMasterPanel);
-    groupDetails.querySelector(".settings-interface-group-body").append(groupMasterPanel, elements.panels.links);
+function setupSettingsNavigation() {
+  for (const group of elements.settingsNav.querySelectorAll(".settings-nav-group")) {
+    const options = document.createElement("optgroup");
+    options.label = group.querySelector("summary").textContent.trim();
+    for (const button of group.querySelectorAll("button")) {
+      const id = button.getAttribute("aria-controls");
+      options.append(new Option(button.textContent, id));
+      button.addEventListener("click", () => showSettingsPage(id));
+    }
+    elements.settingsPagePicker.append(options);
   }
-
-  settingsContent.append(mdDetails);
-  mdDetails.querySelector(".settings-interface-group-body").append(elements.panels.characters, elements.panels.mdMaster, elements.panels.mdItemLink, elements.panels.mdTagLink);
+  elements.settingsPagePicker.addEventListener("change", () => showSettingsPage(elements.settingsPagePicker.value));
 }
 
-function setupSettingsPanelCollapse() {
-  document.querySelectorAll("#mapsPanel .settings-panel, #settingsPanel .settings-panel").forEach((panel) => {
-    const header = panel.querySelector(":scope > .settings-header");
-    if (!header || header.querySelector(".settings-panel-toggle")) return;
+function showSettingsPage(id) {
+  for (const button of elements.settingsPageButtons) {
+    button.setAttribute("aria-current", String(button.getAttribute("aria-controls") === id));
+  }
+  for (const page of elements.settingsPages) page.classList.toggle("hidden", page.id !== id);
+  elements.settingsPagePicker.value = id;
 
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "secondary-button settings-panel-toggle";
-    button.setAttribute("aria-expanded", "true");
-    button.textContent = "-";
-    button.addEventListener("click", () => {
-      const collapsed = panel.classList.toggle("is-collapsed");
-      button.setAttribute("aria-expanded", String(!collapsed));
-      button.textContent = collapsed ? "+" : "-";
-    });
-    header.append(button);
-  });
-}
-
-function createSettingsInterfaceGroup(id, title) {
-  const details = document.createElement("details");
-  details.id = id;
-  details.className = "settings-interface-group";
-  details.innerHTML = `
-    <summary>${escapeHTML(title)}</summary>
-    <div class="settings-interface-group-body"></div>
-  `;
-  return details;
+  const scrollOffset = elements.panels.settings.getBoundingClientRect().top - elements.stickyTop.getBoundingClientRect().bottom - 8;
+  if (scrollOffset < 0) window.scrollBy({ top: scrollOffset, behavior: "instant" });
 }
 
 function openIconCropFromInput(input, target) {
@@ -1873,6 +1846,7 @@ function renderSummaryViews() {
   updateMdTrendMetricToggle();
   updateTrendPeriodCountInput();
   updateSummaryChartFooter();
+  renderCalendarSummary();
   renderPeriodList();
   renderYearChart();
   updateSummaryFilterStatus();
@@ -1965,7 +1939,7 @@ function currentTrendPeriodCount() {
 
 function updateTrendPeriodCountInput() {
   elements.trendPeriodCount.value = String(currentTrendPeriodCount());
-  elements.trendPeriodCountUnit.textContent = state.periodMode === "week" ? "週" : "か月";
+  elements.trendPeriodCountUnit.textContent = state.periodMode === "week" ? "週" : "ヵ月";
 }
 
 function updateTrendPeriodCount() {
@@ -2238,7 +2212,7 @@ function renderUnitPriceTrend(results) {
           ${series.map((itemSeries) => renderUnitPriceSeries(itemSeries, xOf, yOf)).join("")}
           ${medians.map((itemSeries) => {
             const y = yOf(itemSeries.value);
-            return `<line class="trend-median-line ${itemSeries.className}" x1="${chart.left}" y1="${y}" x2="${chart.left + chart.width}" y2="${y}"></line><text class="trend-median-label" x="${chart.left + chart.width - 6}" y="${y - 6}" text-anchor="end">${itemSeries.label} 直近3か月中央値 ${formatShortAmount(itemSeries.value)}</text>`;
+            return `<line class="trend-median-line ${itemSeries.className}" x1="${chart.left}" y1="${y}" x2="${chart.left + chart.width}" y2="${y}"></line><text class="trend-median-label" x="${chart.left + chart.width - 6}" y="${y - 6}" text-anchor="end">${itemSeries.label} 直近3ヵ月中央値 ${formatShortAmount(itemSeries.value)}</text>`;
           }).join("")}
         </svg>
         <div class="unit-price-legend">
@@ -3566,6 +3540,12 @@ function setMdItemGroupItems(md, groupId, items) {
   if (group) group.items = normalizeMdDefaultItems(items);
 }
 
+function addItemToMdGroup(md, group, itemName) {
+  if (group.items.includes(itemName)) return;
+  setMdItemGroupItems(md, group.id, [...group.items, itemName]);
+  saveMdDungeons();
+}
+
 function removeItemFromMdGroups(md, itemName) {
   if (!md || !itemName) return;
   md.defaultItems = normalizeMdDefaultItems(md.defaultItems).filter((item) => item !== itemName);
@@ -3600,11 +3580,7 @@ function addMdItemLink() {
   const itemName = elements.mdItemLinkItem.value.trim();
   if (!md || !itemName || !findItem(itemName)) return;
   const group = selectedMdItemLinkGroup(md);
-  const items = normalizeMdDefaultItems(group.items);
-  if (!items.includes(itemName)) {
-    setMdItemGroupItems(md, group.id, [...items, itemName]);
-    saveMdDungeons();
-  }
+  addItemToMdGroup(md, group, itemName);
   elements.mdItemLinkItem.value = "";
   hideMdItemLinkItemSuggestions();
   updateMdItemLinkAddButton();
@@ -3897,6 +3873,7 @@ function openMdEntryModal(mdId, characterId = "", runId = "", options = {}) {
   elements.mdEntryTime.value = run ? mdRunTime(run) : timeFromDate(defaultRunDate);
   elements.mdEntryDuration.value = run?.durationMinutes ? formatQuantity(run.durationMinutes) : defaultMdDurationMinutes();
   elements.mdEntryPartySize.value = formatQuantity(mdRunPartySize(run));
+  elements.mdEntryItemMasterStatus.textContent = "";
   elements.mdEntryLines.replaceChildren();
   if (existingEntries.length > 0) {
     existingEntries.forEach((entry) => addMdEntryLine(entry));
@@ -4132,13 +4109,14 @@ function updateMdEntryLineAccent(line) {
 function updateMdEntryLineAmount(line) {
   if (!line) return;
   const priceInput = line.querySelector(".md-entry-line-price");
+  const unitPrice = parseAmount(priceInput.value);
+  updateMdEntryItemMasterButton(line, unitPrice);
   if (!priceInput.value.trim()) {
     line.querySelector(".md-entry-line-amount").value = "";
     updateMdEntryTotals();
     return;
   }
   const quantity = parseQuantityInput(line.querySelector(".md-entry-line-quantity").value);
-  const unitPrice = parseAmount(priceInput.value);
   const totalAmount = quantity > 0 && unitPrice >= 0 ? Math.round(quantity * unitPrice) : 0;
   line.querySelector(".md-entry-line-amount").value = totalAmount > 0 ? formatAmount(splitMdEntryAmount(totalAmount, mdEntryPartySize())) : "";
   updateMdEntryTotals();
@@ -4148,9 +4126,46 @@ function fillMdEntryLinePriceFromItem(line) {
   if (!line) return;
   const itemName = line.querySelector(".md-entry-line-item").value.trim();
   const item = findItem(itemName);
-  if (!item) return;
-  line.querySelector(".md-entry-line-price").value = formatAmount(item.amount);
+  if (item) line.querySelector(".md-entry-line-price").value = formatAmount(item.amount);
   updateMdEntryLineAmount(line);
+}
+
+function updateMdEntryItemMasterButton(line, unitPrice = parseAmount(line.querySelector(".md-entry-line-price").value)) {
+  const name = line.querySelector(".md-entry-line-item").value.trim();
+  const registered = Boolean(findItem(name));
+  const button = line.querySelector(".md-entry-line-add-item");
+  const enabled = Boolean(name) && !registered && Number.isSafeInteger(unitPrice) && unitPrice > 0;
+  button.disabled = !enabled;
+  button.classList.toggle("is-registered", registered);
+  button.textContent = registered ? "登録済み" : "マスタ追加";
+  button.title = registered ? "アイテムマスタ登録済み" : "この行のアイテム名と単価をマスタに追加";
+}
+
+function registerMdEntryLineItem(line) {
+  const name = line.querySelector(".md-entry-line-item").value.trim();
+  const priceInput = line.querySelector(".md-entry-line-price");
+  const unitPrice = parseAmount(priceInput.value);
+  if (!Number.isSafeInteger(unitPrice) || unitPrice <= 0 || !registerItemMaster(name, unitPrice)) return;
+
+  elements.mdEntryItemMasterStatus.textContent = `${name}をアイテムマスタに追加しました。`;
+  if (line.querySelector(".md-entry-line-add-item") === document.activeElement) priceInput.focus({ preventScroll: true });
+  elements.mdEntryLines.querySelectorAll(".md-entry-line").forEach((row) => updateMdEntryItemMasterButton(row));
+  renderItemList();
+
+  const md = state.mdDungeons.find((candidate) => candidate.id === elements.mdEntryMd.value);
+  if (md) {
+    const group = mdItemGroupById(md, elements.mdEntryGroup.value || MD_DEFAULT_ITEM_GROUP_ID);
+    if (!group.items.includes(name)) {
+      const target = group.id === MD_DEFAULT_ITEM_GROUP_ID ? md.name : `${md.name} / ${group.name}`;
+      if (window.confirm(`「${name}」をアイテムマスタに追加しました。\n「${target}」のMD構成にも追加しますか？`)) {
+        addItemToMdGroup(md, group, name);
+        elements.mdEntryItemMasterStatus.textContent = `${name}をアイテムマスタと${target}のMD構成に追加しました。`;
+        renderMdList();
+      }
+    }
+  }
+  updateMdItemLinkAddButton();
+  renderMdItemLinkList();
 }
 
 function refreshMdEntryLineAmounts() {
@@ -5014,11 +5029,11 @@ function summaryTagConditionLabel() {
 function updateSummaryFilterStatus() {
   const tags = getTagValues(elements.summaryTags);
   if (tags.length === 0) {
-    elements.summaryFilterStatus.textContent = "全明細を集計中";
+    elements.summaryFilterStatus.textContent = state.summaryView === "md" ? "MD明細を集計中" : "全明細を集計中";
     return;
   }
 
-  const count = summaryFilteredEntries().length;
+  const count = currentSummaryEntries().length;
   elements.summaryFilterStatus.textContent = `${tags.join(" ")} / ${summaryTagConditionLabel()} / ${count}件`;
 }
 
@@ -5031,35 +5046,77 @@ function currentSummaryEntries() {
   return state.summaryView === "md" ? entries.filter((entry) => entry.mdId || entry.mdName) : entries;
 }
 
+function renderCalendarSummary() {
+  const anchor = parseRangeKey(state.periodStart);
+  const year = anchor.getFullYear();
+  const month = anchor.getMonth();
+  const isMonthly = state.periodMode === "week";
+  let income = 0;
+  let expense = 0;
+  for (const entry of currentSummaryEntries()) {
+    const date = entryDateTime(entry);
+    if (date.getFullYear() !== year || (isMonthly && date.getMonth() !== month)) continue;
+    if (entry.type === "income") income += entry.amount;
+    if (entry.type === "expense") expense += entry.amount;
+  }
+
+  const net = income - expense;
+  const period = isMonthly ? `${year}年${month + 1}月` : `${year}年`;
+  const label = isMonthly ? "月間収支" : "年間収支";
+  const prefix = state.summaryView === "md" ? "MD" : "";
+  elements.calendarSummaryTitle.textContent = `${period}の${prefix}${label}`;
+  elements.calendarSummaryIncome.textContent = yen.format(income);
+  elements.calendarSummaryExpense.textContent = yen.format(expense);
+  elements.calendarSummaryNet.textContent = formatSignedYen(net);
+  elements.calendarSummaryNet.classList.toggle("income-text", net > 0);
+  elements.calendarSummaryNet.classList.toggle("expense-text", net < 0);
+}
+
 function renderPeriodList() {
   elements.periodList.replaceChildren();
   const periods = buildPeriodSummaries();
-
-  if (periods.length === 0) {
-    elements.periodList.textContent = "収支データはありません";
-    elements.summaryDetail.textContent = "";
-    return;
-  }
-
-  if (!state.selectedSummaryKey || !periods.some((period) => period.key === state.selectedSummaryKey)) {
-    state.selectedSummaryKey = periods[0].key;
-  }
+  if (state.selectedSummaryKey === "") state.selectedSummaryKey = state.periodStart;
+  let selectedButton = null;
 
   for (const period of periods) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "period-row";
     row.dataset.periodKey = period.key;
-    row.classList.toggle("selected", period.key === state.selectedSummaryKey);
+    row.setAttribute("aria-expanded", "false");
     row.innerHTML = `
       <strong>${escapeHTML(formatPeriod(period.start, period.end))}</strong>
       <span class="income-text">収入 ${yen.format(period.income)}</span>
       <span class="expense-text">支出 ${yen.format(period.expense)}</span>
       <span class="${period.net >= 0 ? "income-text" : "expense-text"}">収支 ${formatSignedYen(period.net)}</span>
+      <i class="period-row-toggle" aria-hidden="true"></i>
     `;
     elements.periodList.append(row);
+    if (period.key === state.selectedSummaryKey) selectedButton = row;
   }
 
+  updatePeriodDisclosure(selectedButton);
+}
+
+function updatePeriodDisclosure(button) {
+  const previouslyOpen = elements.periodList.querySelector('.period-row[aria-expanded="true"]');
+  if (previouslyOpen) {
+    previouslyOpen.classList.remove("selected");
+    previouslyOpen.setAttribute("aria-expanded", "false");
+    previouslyOpen.removeAttribute("aria-controls");
+  }
+
+  if (!button) {
+    elements.summaryDetail.classList.add("hidden");
+    elements.summaryDetail.replaceChildren();
+    return;
+  }
+
+  button.classList.add("selected");
+  button.setAttribute("aria-expanded", "true");
+  button.setAttribute("aria-controls", elements.summaryDetail.id);
+  button.after(elements.summaryDetail);
+  elements.summaryDetail.classList.remove("hidden");
   renderSummaryDetail();
 }
 
@@ -5067,6 +5124,7 @@ function buildPeriodSummaries() {
   const summaries = new Map();
   ensurePeriodSummary(summaries, parseRangeKey(state.periodStart));
   ensurePeriodSummary(summaries, currentMaxPeriodStart());
+  if (state.selectedSummaryKey) ensurePeriodSummary(summaries, parseRangeKey(state.selectedSummaryKey));
 
   for (const entry of currentSummaryEntries()) {
     const start = getRangeStart(entryDateTime(entry));
@@ -5090,24 +5148,20 @@ function ensurePeriodSummary(summaries, start) {
 
 function renderSummaryDetail() {
   elements.summaryDetail.replaceChildren();
+  if (!state.selectedSummaryKey) return;
   const start = parseRangeKey(state.selectedSummaryKey);
   const end = getRangeEnd(start);
   const entries = currentSummaryEntries().filter((entry) => isEntryInPeriod(entry, start, end));
 
-  const title = document.createElement("div");
-  title.className = "summary-detail-title";
-  title.innerHTML = `
-    <span>選択中の明細分布</span>
-    <strong>${escapeHTML(formatPeriod(start, end))}</strong>
-  `;
-  elements.summaryDetail.append(title);
-
   const grid = document.createElement("div");
   grid.className = "breakdown-grid";
   if (state.summaryView === "md") {
+    const matched = hasSummaryTagFilter() ? collectMatchedMdRuns(entries, indexMdRunsById()) : null;
+    const runStats = matched?.byMd ?? allMdRunStatsInPeriod(start, end);
+    const rows = aggregateByMd(entries, runStats);
     grid.append(
-      createMdComparisonPanel("MD別収支", aggregateByMd(entries, start, end).sort(compareBreakdownRows), entries, "収支", "net"),
-      createMdComparisonPanel("MD別 時給収支", aggregateMdHourly(entries, start, end).sort(compareBreakdownRows).slice(0, 10), entries, "時給収支", "hourly"),
+      createMdComparisonPanel("MD別収支", rows, entries, "収支", "net"),
+      createMdComparisonPanel("MD別 時給収支", aggregateMdHourly(rows, runStats).slice(0, 10), matched?.timedEntries ?? entries, "時給収支", "hourly"),
     );
   } else {
     grid.append(
@@ -5120,6 +5174,7 @@ function renderSummaryDetail() {
 
 function renderYearChart() {
   elements.yearChart.replaceChildren();
+  elements.mdTrendSelectionNote.classList.toggle("hidden", state.summaryView !== "md");
   if (state.summaryView === "md") {
     renderMdComparisonChart();
     return;
@@ -5188,7 +5243,7 @@ function renderYearChart() {
 
   const trendCount = currentTrendPeriodCount();
   elements.trendChartTitle.textContent = `${state.summaryView === "md" ? "MD " : ""}${
-    state.periodMode === "week" ? `週次${trendCount}週推移` : `月次${trendCount}か月推移`
+    state.periodMode === "week" ? `週次${trendCount}週推移` : `月次${trendCount}ヵ月推移`
   }`;
   elements.yearChart.innerHTML = `
     <svg class="combo-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="過去1年間の収入、支出、収支">
@@ -5314,54 +5369,76 @@ function aggregateByItem(entries) {
     .sort(compareBreakdownRows);
 }
 
-function aggregateByMd(entries, start = null, end = null) {
+function aggregateByMd(entries, runStats) {
   const totals = new Map();
   for (const entry of entries) {
     const label = entryMdName(entry) || "未分類MD";
     const signedAmount = entry.type === "income" ? entry.amount : -entry.amount;
     addBreakdownTotal(totals, label, signedAmount);
   }
-  if (start && end) {
-    for (const run of state.mdRuns) {
-      const time = mdRunDateTime(run);
-      if (time < start || time >= end) continue;
-      const label = run.mdName || mdNameById(run.mdId) || "未分類MD";
-      const current = totals.get(label);
-      if (!current) continue;
-      current.runCount = (current.runCount || 0) + 1;
-    }
-  }
   return [...totals.entries()]
-    .map(([label, value]) => ({ label, amount: value.amount, count: value.count, runCount: value.runCount || 0 }))
+    .map(([label, value]) => ({ label, amount: value.amount, count: value.count, runCount: runStats.get(label)?.runCount || 0 }))
     .sort(compareBreakdownRows);
 }
 
-function aggregateMdHourly(entries, start, end) {
-  const netByMd = new Map();
-  for (const row of aggregateByMd(entries)) netByMd.set(row.label, row.amount);
+function aggregateMdHourly(rows, runStats) {
+  return rows.flatMap(({ label, amount }) => {
+    const stats = runStats.get(label);
+    if (!stats?.minutes) return [];
+    const hours = stats.minutes / 60;
+    return [{ label, amount: Math.round((stats.timedNet ?? amount) / hours), count: hours, averageDuration: hours / stats.timedRunCount }];
+  }).sort(compareBreakdownRows);
+}
 
-  const durationByMd = new Map();
+function addMdSummaryRun(byMd, label, minutes, timedNet = null) {
+  const stats = byMd.get(label) || { runCount: 0, minutes: 0, timedRunCount: 0, timedNet: timedNet === null ? null : 0 };
+  stats.runCount += 1;
+  if (minutes > 0) {
+    stats.minutes += minutes;
+    stats.timedRunCount += 1;
+    if (timedNet !== null) stats.timedNet += timedNet;
+  }
+  byMd.set(label, stats);
+}
+
+function mdSummaryRunMinutes(run) {
+  const minutes = Number(run.durationMinutes);
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
+}
+
+function allMdRunStatsInPeriod(start, end) {
+  const byMd = new Map();
   for (const run of state.mdRuns) {
     const time = mdRunDateTime(run);
-    if (time < start || time >= end) continue;
-    const duration = Number(run.durationMinutes || 0);
-    if (!duration) continue;
+    if (!(time >= start && time < end)) continue;
     const label = run.mdName || mdNameById(run.mdId) || "未分類MD";
-    const current = durationByMd.get(label) || { minutes: 0, runs: 0 };
-    current.minutes += duration;
-    current.runs += 1;
-    durationByMd.set(label, current);
+    addMdSummaryRun(byMd, label, mdSummaryRunMinutes(run));
+  }
+  return byMd;
+}
+
+function indexMdRunsById() {
+  return new Map(state.mdRuns.filter((run) => run.id).map((run) => [run.id, run]));
+}
+
+function collectMatchedMdRuns(entries, runsById) {
+  const matchedRuns = new Map();
+  const timedEntries = [];
+  for (const entry of entries) {
+    const run = runsById.get(entry.mdRunId);
+    if (!run || (entry.mdId && run.mdId && entry.mdId !== run.mdId)) continue;
+    if (+getRangeStart(mdRunDateTime(run)) !== +getRangeStart(entryDateTime(entry))) continue;
+    const matched = matchedRuns.get(run.id) || { label: entryMdName(entry) || "未分類MD", minutes: mdSummaryRunMinutes(run), net: 0 };
+    if (matched.minutes > 0) {
+      matched.net += entry.type === "income" ? entry.amount : -entry.amount;
+      timedEntries.push(entry);
+    }
+    matchedRuns.set(run.id, matched);
   }
 
-  return [...netByMd.entries()]
-    .map(([label, amount]) => {
-      const duration = durationByMd.get(label) || { minutes: 0, runs: 0 };
-      const hours = duration.minutes / 60;
-      const averageHours = duration.runs > 0 ? hours / duration.runs : 0;
-      return { label, amount: hours > 0 ? Math.round(amount / hours) : 0, count: hours, averageDuration: averageHours };
-    })
-    .filter((row) => row.count > 0)
-    .sort(compareBreakdownRows);
+  const byMd = new Map();
+  for (const { label, minutes, net } of matchedRuns.values()) addMdSummaryRun(byMd, label, minutes, net);
+  return { byMd, timedEntries };
 }
 
 function addBreakdownTotal(totals, label, amount, count = 1) {
@@ -5915,44 +5992,45 @@ function itemHistoryNames() {
 }
 
 function setupItemHistoryInputs() {
-  document.querySelectorAll('input[list="itemHistoryOptions"]').forEach((input) => {
-    input.dataset.itemHistoryInput = "true";
-    updateItemHistoryInputList(input);
-  });
+  // Some IMEs send their final input event before compositionend rather than after it.
+  const pending = new Set();
+  document.addEventListener("compositionstart", ({ target }) => {
+    if (!isItemHistoryInput(target)) return;
+    pending.delete(target);
+    target.dataset.composing = "true";
+  }, true);
+  document.addEventListener("compositionend", ({ target }) => {
+    if (!isItemHistoryInput(target)) return;
+    delete target.dataset.composing;
+    pending.add(target);
+    requestAnimationFrame(() => {
+      if (!pending.delete(target) || !target.isConnected) return;
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }, true);
+  document.addEventListener("input", (event) => {
+    if (!isComposingInputEvent(event)) pending.delete(event.target);
+  }, true);
 }
 
 function isItemHistoryInput(target) {
-  return target?.dataset?.itemHistoryInput === "true" || target?.getAttribute?.("list") === "itemHistoryOptions";
+  return target?.getAttribute?.("list") === "itemHistoryOptions";
 }
 
 function updateItemHistoryInputList(input) {
-  input.dataset.itemHistoryInput = "true";
-  const query = String(input.value || "").trim();
-  if (!query) {
-    input.removeAttribute("list");
-    updateItemHistoryOptions("");
-    return;
-  }
-  input.setAttribute("list", "itemHistoryOptions");
-  updateItemHistoryOptions(query);
+  if (input.dataset.composing !== "true") updateItemHistoryOptions(input.value);
 }
 
 function updateItemHistoryOptions(query = "") {
+  if (document.activeElement?.dataset.composing === "true") return;
   const keyword = String(query || "").trim().toLowerCase();
-  if (!keyword) {
-    elements.itemHistoryOptions.replaceChildren();
-    return;
-  }
-  elements.itemHistoryOptions.replaceChildren(
-    ...itemHistoryNames().filter((name) => {
-      const normalizedName = name.toLowerCase();
-      return normalizedName.includes(keyword) && normalizedName !== keyword;
-    }).map((name) => {
-      const option = document.createElement("option");
-      option.value = name;
-      return option;
-    }),
-  );
+  const options = elements.itemHistoryOptions.options;
+  const names = keyword ? itemHistoryNames().filter((name) => {
+    const normalizedName = name.toLowerCase();
+    return normalizedName.includes(keyword) && normalizedName !== keyword;
+  }) : [];
+  if (names.length === options.length && names.every((name, index) => name === options[index].value)) return;
+  elements.itemHistoryOptions.replaceChildren(...names.map((name) => new Option(name, name)));
 }
 
 function currentEntryItemName() {
@@ -6112,7 +6190,7 @@ function addSettlementEntryRow(target = elements.settlementRows, row = {}) {
   element.className = `settlement-entry-row${isPurchase ? " purchase-entry-row" : ""}`;
   element.innerHTML = isPurchase
     ? `
-      <input class="settlement-row-item" type="text" inputmode="text" maxlength="32" placeholder="アイテム/項目" />
+      <input class="settlement-row-item" type="text" inputmode="text" maxlength="32" placeholder="アイテム/項目" list="itemHistoryOptions" />
       <input class="settlement-row-buyer" type="text" inputmode="text" maxlength="24" placeholder="買取者" />
       <input class="settlement-row-buy-price" type="text" inputmode="text" placeholder="例 1K / 100M" />
       <input class="settlement-row-quantity" type="text" inputmode="text" value="1" />
@@ -6120,7 +6198,7 @@ function addSettlementEntryRow(target = elements.settlementRows, row = {}) {
       <button class="delete-button" type="button" aria-label="削除">×</button>
     `
     : `
-      <input class="settlement-row-item" type="text" inputmode="text" maxlength="32" placeholder="アイテム/項目" />
+      <input class="settlement-row-item" type="text" inputmode="text" maxlength="32" placeholder="アイテム/項目" list="itemHistoryOptions" />
       <button class="calc-mini-button settlement-row-calc-button" type="button" tabindex="-1">&#35336;&#31639;&#12450;&#12471;&#12473;&#12488;</button>
       <input class="settlement-row-price" type="text" inputmode="text" placeholder="例 1K / 100M" />
       <input class="settlement-row-quantity" type="text" inputmode="text" value="1" />
@@ -6129,8 +6207,6 @@ function addSettlementEntryRow(target = elements.settlementRows, row = {}) {
     `;
   const itemInput = element.querySelector(".settlement-row-item");
   itemInput.value = row.item || "";
-  itemInput.dataset.itemHistoryInput = "true";
-  updateItemHistoryInputList(itemInput);
   const buyerInput = element.querySelector(".settlement-row-buyer");
   if (buyerInput) buyerInput.value = row.buyer || "";
   const priceInput = element.querySelector(".settlement-row-price");
@@ -6320,7 +6396,11 @@ function renderMdComparisonChart() {
   const isHourlyTrend = state.mdTrendMetric === "hourly";
   const mdRows = buildMdTopTrendRows(periods, state.mdTrendMetric).slice(0, MD_TREND_TOP_LIMIT);
   const trendCount = currentTrendPeriodCount();
-  elements.trendChartTitle.textContent = `MD TOP${MD_TREND_TOP_LIMIT}${isHourlyTrend ? "時給" : "総額"}比較 ${state.periodMode === "week" ? `週次${trendCount}週` : `月次${trendCount}か月`}`;
+  elements.trendChartTitle.textContent = `MD TOP${MD_TREND_TOP_LIMIT}${isHourlyTrend ? "時給" : "総額"}比較 ${state.periodMode === "week" ? `週次${trendCount}週` : `月次${trendCount}ヵ月`}`;
+  const periodUnit = state.periodMode === "week" ? "週" : "月";
+  elements.mdTrendSelectionNote.textContent = isHourlyTrend
+    ? `凡例は、表示範囲内で攻略時間の記録がある${periodUnit}の時給を平均し、高い順に最大${MD_TREND_TOP_LIMIT}種類を表示します。`
+    : `凡例は、表示範囲内の合計収支が高い順に最大${MD_TREND_TOP_LIMIT}種類を表示します。`;
 
   if (mdRows.length === 0) {
     elements.yearChart.innerHTML = `<div class="empty-state compact-empty">${isHourlyTrend ? "攻略時間付きのMDデータがありません" : "MDデータがありません"}</div>`;
@@ -6392,7 +6472,7 @@ function createMdComparisonPanel(title, rows, entries, valueLabel, panelKey) {
     const width = Math.max(3, (Math.max(row.amount, 0) / max) * 100);
     const count = formatQuantity(row.count || 0);
     const averageDuration = isHourlyPanel ? formatQuantity(row.averageDuration || 0) : "";
-    const runCount = isHourlyPanel ? "" : formatQuantity(row.runCount || 0);
+    const runCount = isHourlyPanel ? "" : String(row.runCount);
     const wrapper = document.createElement("div");
     wrapper.className = `md-summary-block${expanded ? " expanded" : ""}`;
     wrapper.innerHTML = `
@@ -6450,10 +6530,10 @@ function buildMdTrendPeriods() {
 
 function buildMdTopTrendRows(periods, metric = "amount") {
   const isHourlyTrend = metric === "hourly";
+  const entriesByPeriod = isHourlyTrend && hasSummaryTagFilter() ? new Map() : null;
   const labels = new Map();
   for (const period of periods) {
     period.byMd = new Map();
-    period.durationByMd = new Map();
   }
   for (const entry of currentSummaryEntries()) {
     const date = entryDateTime(entry);
@@ -6463,36 +6543,52 @@ function buildMdTopTrendRows(periods, metric = "amount") {
     const amount = entry.type === "income" ? entry.amount : -entry.amount;
     period.byMd.set(label, (period.byMd.get(label) || 0) + amount);
     labels.set(label, (labels.get(label) || 0) + amount);
+    if (entriesByPeriod) {
+      const entries = entriesByPeriod.get(period) || [];
+      entries.push(entry);
+      entriesByPeriod.set(period, entries);
+    }
   }
 
-  if (isHourlyTrend) {
+  const statsByPeriod = new Map();
+  if (entriesByPeriod) {
+    const runsById = indexMdRunsById();
+    for (const [period, entries] of entriesByPeriod) statsByPeriod.set(period, collectMatchedMdRuns(entries, runsById).byMd);
+  } else if (isHourlyTrend) {
     for (const run of state.mdRuns) {
-      const duration = Number(run.durationMinutes || 0);
-      if (!duration) continue;
+      const minutes = mdSummaryRunMinutes(run);
+      if (!minutes) continue;
       const period = findMdTrendPeriod(periods, mdRunDateTime(run));
       if (!period) continue;
       const label = run.mdName || mdNameById(run.mdId) || "未分類MD";
-      period.durationByMd.set(label, (period.durationByMd.get(label) || 0) + duration);
+      const byMd = statsByPeriod.get(period) || new Map();
+      addMdSummaryRun(byMd, label, minutes);
+      statsByPeriod.set(period, byMd);
     }
   }
 
   return [...labels.keys()]
     .map((label) => {
+      let hourlySum = 0;
+      let hourlyPeriodCount = 0;
       const values = periods.map((period) => {
         const amount = period.byMd.get(label) || 0;
         if (!isHourlyTrend) return amount;
-        const hours = (period.durationByMd.get(label) || 0) / 60;
-        return hours > 0 ? Math.round(amount / hours) : 0;
+        const stats = statsByPeriod.get(period)?.get(label);
+        if (!stats?.minutes) return 0;
+        const hourly = Math.round((stats.timedNet ?? amount) / (stats.minutes / 60));
+        hourlySum += hourly;
+        hourlyPeriodCount += 1;
+        return hourly;
       });
       return {
         label,
-        total: isHourlyTrend ? values.reduce((sum, value) => sum + value, 0) : labels.get(label),
+        rankValue: isHourlyTrend ? (hourlyPeriodCount ? hourlySum / hourlyPeriodCount : null) : labels.get(label),
         values,
-        hasTrendValue: values.some((value) => value !== 0),
       };
     })
-    .filter((row) => !isHourlyTrend || row.hasTrendValue)
-    .sort(compareMdTrendRowsByDisplayedTotal);
+    .filter((row) => row.rankValue !== null)
+    .sort(compareMdTrendRowsByRank);
 }
 
 function findMdTrendPeriod(periods, date) {
@@ -6503,9 +6599,8 @@ function findMdTrendPeriod(periods, date) {
   });
 }
 
-function renderMdTrendLineChart(periods, rows, metric = "amount") {
+function renderMdTrendLineChart(periods, sortedRows, metric = "amount") {
   const isHourlyTrend = metric === "hourly";
-  const sortedRows = [...rows].sort(compareMdTrendRowsByDisplayedTotal);
   const width = 960;
   const height = 300;
   const padding = { top: 24, right: 278, bottom: 52, left: 78 };
@@ -6606,10 +6701,10 @@ function toggleMdTrendHighlight(label) {
   renderYearChart();
 }
 
-function compareMdTrendRowsByDisplayedTotal(a, b) {
+function compareMdTrendRowsByRank(a, b) {
   const aCurrent = a.values.at(-1) || 0;
   const bCurrent = b.values.at(-1) || 0;
-  return b.total - a.total || bCurrent - aCurrent || a.label.localeCompare(b.label, "ja", { numeric: true, sensitivity: "base" });
+  return b.rankValue - a.rankValue || bCurrent - aCurrent || a.label.localeCompare(b.label, "ja", { numeric: true, sensitivity: "base" });
 }
 
 function compareAmountDescending(a, b) {
@@ -7546,6 +7641,14 @@ function findItem(name) {
   return state.items.find((item) => item.name === name);
 }
 
+function registerItemMaster(itemName, amount, officialId = "") {
+  const name = itemName.trim();
+  if (!name || findItem(name)) return false;
+  state.items.push(normalizeItemMaster({ name, amount, officialId }));
+  saveItems();
+  return true;
+}
+
 function normalizeOfficialItemId(value) {
   const text = String(value || "").trim();
   const urlMatch = text.match(/\/item\/(\d+)/);
@@ -7587,15 +7690,8 @@ function showTab(tab) {
   });
 
   Object.entries(elements.panels).forEach(([name, panel]) => {
-    const isSettingsGroup = tab === "settings" && ["maps", "items", "links", "characters", "mdTagLink", "mdItemLink", "mdMaster", "settings"].includes(name);
-    panel.classList.toggle("active", name === tab || isSettingsGroup);
+    panel.classList.toggle("active", name === tab);
   });
-  if (tab === "settings" && ![...elements.settingsAnchors].some((button) => button.classList.contains("active"))) {
-    elements.settingsAnchors[0]?.classList.add("active");
-  }
-  if (tab !== "settings") {
-    elements.settingsAnchors.forEach((button) => button.classList.remove("active"));
-  }
 
   if (tab !== "entry") refreshConfigurationViews();
   if (tab === "md") ensureMdTabWeeklyMode();
@@ -7604,41 +7700,14 @@ function showTab(tab) {
 }
 
 function setMdFullscreen(enabled) {
-  state.mdFullscreen = Boolean(enabled);
-  updateMdFullscreenSize();
-  document.documentElement.classList.toggle("md-fullscreen-mode", state.mdFullscreen);
-  document.body.classList.toggle("md-fullscreen-mode", state.mdFullscreen);
-  elements.md?.classList.toggle("md-fullscreen-active", state.mdFullscreen);
-  if (elements.mdFullscreenToggle) {
-    elements.mdFullscreenToggle.textContent = state.mdFullscreen ? "戻す" : "全画面";
-    elements.mdFullscreenToggle.setAttribute("aria-pressed", String(state.mdFullscreen));
-  }
-  if (state.mdFullscreen) {
-    requestAnimationFrame(() => {
-      updateMdFullscreenSize();
-      elements.mdWeekGrid?.focus({ preventScroll: true });
-      requestAnimationFrame(updateMdFullscreenSize);
-    });
-  } else {
-    document.documentElement.style.removeProperty("--md-fullscreen-height");
-    document.documentElement.style.removeProperty("--md-fullscreen-board-top");
-  }
-}
-
-function updateMdFullscreenSize() {
-  const height = Math.round(window.visualViewport?.height || window.innerHeight || 0);
-  if (height > 0) document.documentElement.style.setProperty("--md-fullscreen-height", `${height}px`);
-  if (!state.mdFullscreen || !elements.md) return;
-  const panel = elements.md.querySelector(".md-panel");
-  const header = elements.md.querySelector(".market-header");
-  const controls = elements.md.querySelector(".md-control-row");
-  const panelStyle = panel ? getComputedStyle(panel) : null;
-  const gap = Number.parseFloat(panelStyle?.gap || panelStyle?.rowGap || 0) || 0;
-  const paddingTop = Number.parseFloat(panelStyle?.paddingTop || 0) || 0;
-  const headerHeight = Math.ceil(header?.getBoundingClientRect().height || 0);
-  const controlHeight = Math.ceil(controls?.getBoundingClientRect().height || 0);
-  const boardTop = Math.max(96, paddingTop + headerHeight + controlHeight + gap * 2);
-  document.documentElement.style.setProperty("--md-fullscreen-board-top", `${Math.ceil(boardTop)}px`);
+  if (state.mdFullscreen === enabled) return;
+  state.mdFullscreen = enabled;
+  document.documentElement.classList.toggle("md-fullscreen-mode", enabled);
+  elements.panels.md.classList.toggle("md-fullscreen-active", enabled);
+  elements.mdFullscreenToggle.textContent = enabled ? "戻す" : "全画面";
+  elements.mdFullscreenToggle.setAttribute("aria-pressed", String(enabled));
+  if (enabled) elements.mdWeekGrid.focus({ preventScroll: true });
+  else updateStickyTopHeight();
 }
 
 function ensureMdTabWeeklyMode() {
@@ -7647,23 +7716,6 @@ function ensureMdTabWeeklyMode() {
 
 function updateMdTabVisibility() {
   elements.mdTab.classList.remove("hidden");
-}
-
-function scrollToSettingsBlock(targetId) {
-  const target = document.querySelector(`#${targetId}`);
-  if (!target) return;
-  const group = target.closest(".settings-interface-group");
-  if (group) group.open = true;
-  if (["mapsPanel", "linksPanel"].includes(targetId)) document.querySelector("#settingsGroupManagement")?.setAttribute("open", "");
-  if (["charactersPanel", "mdMasterPanel", "mdItemLinkPanel", "mdTagLinkPanel"].includes(targetId)) document.querySelector("#settingsMdManagement")?.setAttribute("open", "");
-  elements.settingsAnchors.forEach((button) => {
-    button.classList.toggle("active", button.dataset.settingsTarget === targetId);
-  });
-  const stickyHeight = elements.stickyTop.getBoundingClientRect().height;
-  const stickyOffset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sticky-top-offset")) || 0;
-  const anchorGap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--settings-anchor-gap")) || 0;
-  const top = target.getBoundingClientRect().top + window.scrollY - stickyHeight - stickyOffset - anchorGap;
-  window.scrollTo({ top, behavior: "smooth" });
 }
 
 function shiftPeriod(offset) {
